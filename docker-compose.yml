@@ -1,0 +1,12 @@
+services:
+  ai-generate:
+    image: ghcr.io/chouhx/aigenerate:latest
+    container_name: ai-generate
+    restart: unless-stopped
+    ports:
+      - "8091:3006"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - NODE_ENV=production
+      - PORT=3006

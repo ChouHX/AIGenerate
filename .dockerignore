@@ -1,0 +1,14 @@
+.git
+.github
+node_modules
+dist
+data
+server.log
+.env
+.env.*
+*.local
+.DS_Store
+uploads
+generated-images
+__pycache__
+*.pyc
