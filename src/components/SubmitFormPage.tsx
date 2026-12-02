@@ -9,12 +9,12 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  ClipboardList,
   HelpCircle,
   ImagePlus,
   Loader2,
   Package,
   Send,
-  Sparkles,
   Store,
   Sun,
   Sunset,
@@ -236,16 +236,11 @@ export function SubmitFormPage() {
         <div className="max-w-xl mx-auto flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-600 to-sky-500 text-white flex items-center justify-center shadow-xs shrink-0">
-              <Sparkles className="w-4 h-4" />
+              <ClipboardList className="w-4 h-4" />
             </div>
-            <div className="min-w-0">
-              <h1 className="text-sm sm:text-base font-bold text-foreground truncate">
-                商品素材提报表单
-              </h1>
-              <p className="text-[11px] text-muted-foreground truncate">
-                填写商品与价签信息，提交后由后台自动队列出图
-              </p>
-            </div>
+            <h1 className="text-sm sm:text-base font-bold text-foreground truncate">
+              工作台 · 商品信息提报
+            </h1>
           </div>
           {submittedCount > 0 && (
             <Badge variant="success" className="tabular-nums">
@@ -267,7 +262,7 @@ export function SubmitFormPage() {
                     提交成功（{submittedNotice.submittedAt}）
                   </div>
                   <div className="text-emerald-700/90 leading-relaxed">
-                    已排入「{submittedNotice.storeName}」后台自动处理队列，您可继续提交下一款商品。
+                    已成功提交至「{submittedNotice.storeName}」，您可继续提交下一款商品。
                   </div>
                 </div>
               </div>

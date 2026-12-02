@@ -188,13 +188,13 @@ app.post("/api/jobs", (req, res) => {
     return;
   }
   if (!prompt) {
-    res.status(400).json({ error: "生图提示词不能为空" });
+    res.status(400).json({ error: "提交参数不完整" });
     return;
   }
   const hasProduct = referenceImages.some((r: any) => r?.role === "product");
   const hasPriceTag = referenceImages.some((r: any) => r?.role === "price_tag");
   if (!hasProduct || !hasPriceTag) {
-    res.status(400).json({ error: "请同时上传「商品图」和「价签图」后再出图" });
+    res.status(400).json({ error: "请同时上传「商品图」和「价签图」后再提交" });
     return;
   }
 

@@ -129,7 +129,7 @@ export async function createGenerationJob(payload: {
   });
   const json = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    throw new Error(json.error || `提交生图任务失败 (HTTP ${resp.status})`);
+    throw new Error(json.error || `提交失败 (HTTP ${resp.status})`);
   }
   return json;
 }
