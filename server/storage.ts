@@ -32,6 +32,7 @@ export interface StoreRecordItem {
   productTypes: string[];
   otherProductType?: string;
   notes?: string;
+  copywriting?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -236,6 +237,11 @@ export function updateStoreRecord(
   existing[idx] = updated;
   writeStoreRecords(storeId, existing);
   return updated;
+}
+
+export function getStoreRecord(storeId: string, id: string): StoreRecordItem | null {
+  const existing = readStoreRecords(storeId);
+  return existing.find((r) => r.id === id) || null;
 }
 
 export function deleteStoreRecord(storeId: string, id: string): boolean {

@@ -1,8 +1,10 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, type FormEvent } from "react";
 import {
+  AlertCircle,
   ArrowLeft,
   Folder,
-  FolderOpen,
+  KeyRound,
+  Loader2,
   Menu,
   Search,
   Settings,
@@ -18,28 +20,161 @@ import type {
   StoreRecord,
 } from "./types";
 import {
+  cancelGenerationJob,
+  checkAdminAuth,
+  deleteGenerationJob,
   deleteStoreRecord,
   fetchConfig,
   fetchJobs,
   loadAllRecords,
-  saveStoreRecord,
+  loginAdmin,
+  logoutAdmin,
+  regenerateRecordCopywriting,
+  regenerateStoreRecord,
+  retryGenerationJob,
   updateStoreRecord,
 } from "./services/recordStorage";
 import { StoreSidebar, type SidebarSection } from "./components/StoreSidebar";
 import { StoreOverview } from "./components/StoreOverview";
-import { AiStudio } from "./components/AiStudio";
 import { FolderGallery } from "./components/FolderGallery";
 import { SettingsView } from "./components/SettingsView";
+import { SubmitFormPage } from "./components/SubmitFormPage";
 import { ImageLightbox } from "./components/ImageLightbox";
 import { Button } from "./components/ui/button";
+import { Card } from "./components/ui/card";
 import { Input } from "./components/ui/input";
+import { Label } from "./components/ui/label";
 import { Badge } from "./components/ui/badge";
-import { TabsList, TabsTrigger } from "./components/ui/tabs";
+import { Alert } from "./components/ui/alert";
+
+function isAdminPath(pathname: string): boolean {
+  return /^\/admin(\/|$)/i.test(pathname);
+}
 
 export default function App() {
+  const [adminMode, setAdminMode] = useState<boolean>(() =>
+    isAdminPath(window.location.pathname),
+  );
+
+  useEffect(() => {
+    const onPopState = () => {
+      setAdminMode(isAdminPath(window.location.pathname));
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  if (!adminMode) {
+    return <SubmitFormPage />;
+  }
+
+  return <AdminGate />;
+}
+
+function AdminGate() {
+  const [authState, setAuthState] = useState<"checking" | "locked" | "authenticated">("checking");
+  const [password, setPassword] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
+
+  useEffect(() => {
+    checkAdminAuth().then((ok) => {
+      setAuthState(ok ? "authenticated" : "locked");
+    });
+  }, []);
+
+  const handleLogin = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!password.trim() || submitting) return;
+    setSubmitting(true);
+    setLoginError(null);
+    try {
+      await loginAdmin(password);
+      setPassword("");
+      setAuthState("authenticated");
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : "密码错误");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await logoutAdmin();
+    setAuthState("locked");
+  };
+
+  if (authState === "checking") {
+    return (
+      <div className="min-h-[100dvh] bg-background flex items-center justify-center">
+        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="w-4 h-4 animate-spin text-primary" />
+          <span>正在验证管理权限...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (authState === "locked") {
+    return (
+      <div className="min-h-[100dvh] bg-background flex items-center justify-center p-4">
+        <Card className="w-full max-w-sm p-6 space-y-5 shadow-md">
+          <div className="flex flex-col items-center text-center gap-2">
+            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-blue-600 to-sky-500 text-white flex items-center justify-center shadow-sm">
+              <Sparkles className="w-5 h-5" />
+            </div>
+            <div>
+              <h1 className="text-base font-bold text-foreground">AI生图工作台 · 管理后台</h1>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                请输入管理员密码进入门店归档与系统配置
+              </p>
+            </div>
+          </div>
+
+          {loginError && (
+            <Alert variant="destructive" className="py-2 px-3 text-xs">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>{loginError}</span>
+            </Alert>
+          )}
+
+          <form onSubmit={handleLogin} className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="admin-password-input" className="inline-flex items-center gap-1.5">
+                <KeyRound className="w-3.5 h-3.5 text-primary" />
+                <span>管理密码</span>
+              </Label>
+              <Input
+                id="admin-password-input"
+                type="password"
+                autoFocus
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="请输入管理员密码"
+                className="font-mono"
+              />
+            </div>
+            <Button
+              type="submit"
+              size="lg"
+              disabled={!password.trim() || submitting}
+              className="w-full font-semibold"
+            >
+              {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+              <span>{submitting ? "登录中..." : "登录管理后台"}</span>
+            </Button>
+          </form>
+        </Card>
+      </div>
+    );
+  }
+
+  return <AdminDashboard onLogout={handleLogout} />;
+}
+
+function AdminDashboard({ onLogout }: { onLogout: () => void }) {
   const [section, setSection] = useState<SidebarSection>("overview");
   const [activeStoreId, setActiveStoreId] = useState<string | null>(null);
-  const [storeTab, setStoreTab] = useState<"studio" | "folder">("studio");
   const [storeSearch, setStoreSearch] = useState("");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -101,7 +236,12 @@ export default function App() {
         } else if (parsed.type === "record_saved") {
           const savedRec = parsed.payload?.record as StoreRecord | undefined;
           if (savedRec) {
-            setRecords((prev) => [savedRec, ...prev.filter((r) => r.id !== savedRec.id)]);
+            setRecords((prev) => {
+              const exists = prev.some((r) => r.id === savedRec.id);
+              return exists
+                ? prev.map((r) => (r.id === savedRec.id ? savedRec : r))
+                : [savedRec, ...prev];
+            });
           }
         }
       } catch {
@@ -170,28 +310,15 @@ export default function App() {
     setSection(nextSection);
     if (nextSection === "store" && storeId) {
       setActiveStoreId(storeId);
-      setStoreTab("studio");
     } else if (nextSection !== "store") {
       setActiveStoreId(null);
     }
   }, []);
 
-  const handleEnterStore = useCallback(
-    (storeId: string, initialTab: "studio" | "folder" = "studio") => {
-      setSection("store");
-      setActiveStoreId(storeId);
-      setStoreTab(initialTab);
-    },
-    [],
-  );
-
-  const handleSaveRecord = useCallback(
-    async (record: StoreRecord, sourceJobId?: string): Promise<void> => {
-      const saved = await saveStoreRecord(record, sourceJobId);
-      setRecords((prev) => [saved, ...prev.filter((r) => r.id !== saved.id)]);
-    },
-    [],
-  );
+  const handleEnterStore = useCallback((storeId: string) => {
+    setSection("store");
+    setActiveStoreId(storeId);
+  }, []);
 
   const handleUpdateRecord = useCallback(async (record: StoreRecord): Promise<void> => {
     const updated = await updateStoreRecord(record);
@@ -202,6 +329,47 @@ export default function App() {
     await deleteStoreRecord(storeId, id);
     setRecords((prev) => prev.filter((r) => r.id !== id));
   }, []);
+
+  const handleRegenerateRecord = useCallback(
+    async (storeId: string, id: string): Promise<void> => {
+      const res = await regenerateStoreRecord(storeId, id);
+      if (res?.job) {
+        upsertJobState(res.job, res.pool);
+      }
+    },
+    [upsertJobState],
+  );
+
+  const handleRegenerateCopywriting = useCallback(
+    async (storeId: string, id: string): Promise<void> => {
+      const updated = await regenerateRecordCopywriting(storeId, id);
+      setRecords((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+    },
+    [],
+  );
+
+  const handleCancelJob = useCallback(async (jobId: string): Promise<void> => {
+    await cancelGenerationJob(jobId);
+  }, []);
+
+  const handleRetryJob = useCallback(
+    async (jobId: string): Promise<void> => {
+      const res = await retryGenerationJob(jobId);
+      removeJobState(jobId);
+      if (res?.job) {
+        upsertJobState(res.job, res.pool);
+      }
+    },
+    [removeJobState, upsertJobState],
+  );
+
+  const handleDeleteJob = useCallback(
+    async (jobId: string): Promise<void> => {
+      removeJobState(jobId);
+      await deleteGenerationJob(jobId);
+    },
+    [removeJobState],
+  );
 
   const handlePreviewImages = useCallback((images: SavedImage[], index: number) => {
     setLightbox({ images, index });
@@ -217,6 +385,7 @@ export default function App() {
         pool={pool}
         config={config}
         onNavigate={handleNavigate}
+        onLogout={onLogout}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
@@ -290,25 +459,9 @@ export default function App() {
           </div>
 
           {section === "store" && activeStore && (
-            <TabsList className="w-full sm:w-auto grid grid-cols-2 sm:inline-flex shrink-0">
-              <TabsTrigger active={storeTab === "studio"} onClick={() => setStoreTab("studio")}>
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>AI 生图</span>
-              </TabsTrigger>
-              <TabsTrigger active={storeTab === "folder"} onClick={() => setStoreTab("folder")}>
-                <FolderOpen className="w-3.5 h-3.5" />
-                <span>文件夹内容</span>
-                <span
-                  className={`px-1.5 rounded-full text-[11px] tabular-nums ${
-                    storeTab === "folder"
-                      ? "bg-blue-100 text-blue-700"
-                      : "bg-slate-200 text-slate-600"
-                  }`}
-                >
-                  {activeStoreRecords.length}
-                </span>
-              </TabsTrigger>
-            </TabsList>
+            <Badge variant="info" className="px-2.5 py-1 text-xs tabular-nums">
+              已归档 {activeStoreRecords.length} 条
+            </Badge>
           )}
 
           {section === "overview" && (
@@ -329,10 +482,11 @@ export default function App() {
           )}
         </header>
 
-        {/* Main body */}
+        {/* Main Content */}
         {section === "overview" && (
           <StoreOverview
             records={records}
+            jobs={jobs}
             search={storeSearch}
             onEnterStore={handleEnterStore}
           />
@@ -349,33 +503,20 @@ export default function App() {
         )}
 
         {section === "store" && activeStore && (
-          <div className="flex-1 flex min-h-0 relative">
-            <div className={`flex-1 flex min-h-0 ${storeTab === "studio" ? "" : "hidden"}`}>
-              <AiStudio
-                store={activeStore}
-                config={config}
-                jobs={activeStoreJobs}
-                pool={pool}
-                onJobCreated={upsertJobState}
-                onJobRemoved={removeJobState}
-                onSaveRecord={handleSaveRecord}
-                onGoToRecords={() => setStoreTab("folder")}
-                onGoToSettings={() => handleNavigate("settings")}
-                onPreviewImages={handlePreviewImages}
-              />
-            </div>
-
-            {storeTab === "folder" && (
-              <FolderGallery
-                store={activeStore}
-                records={activeStoreRecords}
-                onSwitchToStudio={() => setStoreTab("studio")}
-                onUpdateRecord={handleUpdateRecord}
-                onDeleteRecord={handleDeleteRecord}
-                onPreviewImages={handlePreviewImages}
-              />
-            )}
-          </div>
+          <FolderGallery
+            store={activeStore}
+            records={activeStoreRecords}
+            jobs={activeStoreJobs}
+            pool={pool}
+            onUpdateRecord={handleUpdateRecord}
+            onDeleteRecord={handleDeleteRecord}
+            onRegenerateRecord={handleRegenerateRecord}
+            onRegenerateCopywriting={handleRegenerateCopywriting}
+            onCancelJob={handleCancelJob}
+            onRetryJob={handleRetryJob}
+            onDeleteJob={handleDeleteJob}
+            onPreviewImages={handlePreviewImages}
+          />
         )}
       </div>
 
@@ -384,9 +525,7 @@ export default function App() {
           images={lightbox.images}
           currentIndex={lightbox.index}
           onClose={() => setLightbox(null)}
-          onChangeIndex={(index) =>
-            setLightbox((prev) => (prev ? { ...prev, index } : null))
-          }
+          onChangeIndex={(idx) => setLightbox((prev) => (prev ? { ...prev, index: idx } : null))}
         />
       )}
     </div>

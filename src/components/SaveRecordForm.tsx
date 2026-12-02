@@ -422,8 +422,20 @@ export function SaveRecordForm({
             value={draft.notes}
             onChange={(e) => onChangeDraft((prev) => ({ ...prev, notes: e.target.value }))}
             placeholder={NOTES_CONFIG.placeholder}
-            rows={3}
+            rows={2}
             className="resize-none"
+          />
+        </div>
+
+        {/* Field 06: 社群推广文案 */}
+        <div className="space-y-1.5">
+          <Label>06. 社群推广文案 (选填)</Label>
+          <Textarea
+            value={draft.copywriting}
+            onChange={(e) => onChangeDraft((prev) => ({ ...prev, copywriting: e.target.value }))}
+            placeholder="AI 自动生成的社群推广文案，可在此手动微调"
+            rows={6}
+            className="resize-y leading-relaxed"
           />
         </div>
       </div>

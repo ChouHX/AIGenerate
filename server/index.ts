@@ -16,19 +16,33 @@ import {
   createStoreRecord,
   deleteStoreRecord,
   ensureStorageDirs,
+  getStoreRecord,
   listAllRecords,
   persistImagesToStoreFolder,
   safeResolveDataPath,
   toPublicFileUrl,
   updateStoreRecord,
 } from "./storage.js";
-import { testConfigConnection } from "./ai-service.js";
+import {
+  buildServerPosterPrompt,
+  generateCommunityCopywriting,
+  loadLocalRefFile,
+  testConfigConnection,
+} from "./ai-service.js";
+import {
+  clearAdminSessionCookie,
+  isAdminAuthenticated,
+  requireAdmin,
+  setAdminSessionCookie,
+  verifyAdminPassword,
+} from "./auth.js";
 import {
   cancelJob,
   deleteJob,
   getPoolStats,
   listJobs,
   markJobSaved,
+  retryJob,
   submitJob,
   subscribeJobs,
 } from "./job-runner.js";
@@ -74,14 +88,38 @@ app.get("/api/health", (_req, res) => {
   });
 });
 
+// ─── Admin Auth ───
+app.get("/api/admin/auth", (req, res) => {
+  res.json({ authenticated: isAdminAuthenticated(req) });
+});
+
+app.post("/api/admin/login", (req, res) => {
+  const password = typeof req.body?.password === "string" ? req.body.password : "";
+  if (!password.trim() || !verifyAdminPassword(password)) {
+    res.status(401).json({ error: "管理密码错误，请重试" });
+    return;
+  }
+  setAdminSessionCookie(res, loadConfig().adminPassword);
+  res.json({ ok: true, authenticated: true });
+});
+
+app.post("/api/admin/logout", (_req, res) => {
+  clearAdminSessionCookie(res);
+  res.json({ ok: true });
+});
+
 // ─── Admin Config (No env vars, persisted in data/config.json) ───
-app.get("/api/config", (_req, res) => {
+app.get("/api/config", requireAdmin, (_req, res) => {
   res.json({ config: getPublicConfig() });
 });
 
-app.put("/api/config", (req, res) => {
+app.put("/api/config", requireAdmin, (req, res) => {
   try {
+    const prevPassword = loadConfig().adminPassword;
     const updated = saveConfig(req.body || {});
+    if (updated.adminPassword !== prevPassword) {
+      setAdminSessionCookie(res, updated.adminPassword);
+    }
     fileLog("Config", "Updated config | maxConcurrency=", updated.maxConcurrency);
     res.json({ config: getPublicConfig(updated) });
   } catch (e) {
@@ -89,7 +127,7 @@ app.put("/api/config", (req, res) => {
   }
 });
 
-app.post("/api/config/test", async (_req, res) => {
+app.post("/api/config/test", requireAdmin, async (_req, res) => {
   const result = await testConfigConnection(loadConfig());
   res.json(result);
 });
@@ -133,7 +171,7 @@ app.use("/api/files", (req, res) => {
 });
 
 // ─── Concurrent Multi-Task Image Generation Jobs ───
-app.get("/api/jobs", (req, res) => {
+app.get("/api/jobs", requireAdmin, (req, res) => {
   const storeId = typeof req.query.storeId === "string" ? req.query.storeId : undefined;
   res.json({ jobs: listJobs(storeId), pool: getPoolStats() });
 });
@@ -182,8 +220,8 @@ app.post("/api/jobs", (req, res) => {
   res.status(202).json({ job, pool: getPoolStats() });
 });
 
-app.post("/api/jobs/:id/cancel", (req, res) => {
-  const job = cancelJob(req.params.id);
+app.post("/api/jobs/:id/cancel", requireAdmin, (req, res) => {
+  const job = cancelJob(String(req.params.id || ""));
   if (!job) {
     res.status(404).json({ error: "任务不存在" });
     return;
@@ -191,12 +229,21 @@ app.post("/api/jobs/:id/cancel", (req, res) => {
   res.json({ job, pool: getPoolStats() });
 });
 
-app.delete("/api/jobs/:id", (req, res) => {
-  const ok = deleteJob(req.params.id);
+app.post("/api/jobs/:id/retry", requireAdmin, (req, res) => {
+  const job = retryJob(String(req.params.id || ""));
+  if (!job) {
+    res.status(404).json({ error: "任务不存在或无法重试" });
+    return;
+  }
+  res.status(202).json({ job, pool: getPoolStats() });
+});
+
+app.delete("/api/jobs/:id", requireAdmin, (req, res) => {
+  const ok = deleteJob(String(req.params.id || ""));
   res.json({ deleted: ok, pool: getPoolStats() });
 });
 
-app.get("/api/jobs/stream", (req, res) => {
+app.get("/api/jobs/stream", requireAdmin, (req, res) => {
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Connection", "keep-alive");
@@ -220,8 +267,8 @@ app.get("/api/jobs/stream", (req, res) => {
   });
 });
 
-// ─── Store Archive Records (Explicit Save -> persists files into store folder) ───
-app.get("/api/records", (req, res) => {
+// ─── Store Archive Records (Admin Protected) ───
+app.get("/api/records", requireAdmin, (req, res) => {
   const storeId = typeof req.query.storeId === "string" && req.query.storeId
     ? req.query.storeId
     : undefined;
@@ -232,7 +279,7 @@ app.get("/api/records", (req, res) => {
   res.json({ records: listAllRecords(storeId) });
 });
 
-app.post("/api/records", (req, res) => {
+app.post("/api/records", requireAdmin, (req, res) => {
   const body = req.body || {};
   const storeId = typeof body.storeId === "string" ? body.storeId.trim() : "";
   const storeName =
@@ -290,6 +337,7 @@ app.post("/api/records", (req, res) => {
     otherProductType:
       typeof body.otherProductType === "string" ? body.otherProductType.trim() : undefined,
     notes: typeof body.notes === "string" ? body.notes.trim() : undefined,
+    copywriting: typeof body.copywriting === "string" ? body.copywriting.trim() : undefined,
     createdAt: typeof body.createdAt === "number" ? body.createdAt : now,
     updatedAt: now,
   });
@@ -301,7 +349,7 @@ app.post("/api/records", (req, res) => {
   res.status(201).json({ record });
 });
 
-app.put("/api/records", (req, res) => {
+app.put("/api/records", requireAdmin, (req, res) => {
   const body = req.body || {};
   const id = typeof body.id === "string" ? body.id.trim() : "";
   const storeId = typeof body.storeId === "string" ? body.storeId.trim() : "";
@@ -319,6 +367,9 @@ app.put("/api/records", (req, res) => {
       ? { otherProductType: String(body.otherProductType || "").trim() }
       : {}),
     ...(body.notes !== undefined ? { notes: String(body.notes || "").trim() } : {}),
+    ...(body.copywriting !== undefined
+      ? { copywriting: String(body.copywriting || "").trim() }
+      : {}),
     ...(Array.isArray(body.productImages)
       ? { productImages: body.productImages.slice(0, 4) }
       : {}),
@@ -336,7 +387,7 @@ app.put("/api/records", (req, res) => {
   res.json({ record: updated });
 });
 
-app.delete("/api/records", (req, res) => {
+app.delete("/api/records", requireAdmin, (req, res) => {
   const storeId = String(req.query.storeId || "");
   const id = String(req.query.id || "");
   if (!storeId || !VALID_STORE_MAP.has(storeId) || !id) {
@@ -345,6 +396,119 @@ app.delete("/api/records", (req, res) => {
   }
   const deleted = deleteStoreRecord(storeId, id);
   res.json({ deleted, id });
+});
+
+// ─── Regenerate Archived Record (Full Poster + Copywriting / Copywriting Only) ───
+app.post("/api/records/:id/regenerate", requireAdmin, (req, res) => {
+  const id = String(req.params.id || "").trim();
+  const storeId = typeof req.body?.storeId === "string" ? req.body.storeId.trim() : "";
+  if (!id || !storeId || !VALID_STORE_MAP.has(storeId)) {
+    res.status(400).json({ error: "缺少有效 storeId 或记录 id" });
+    return;
+  }
+  const rec = getStoreRecord(storeId, id);
+  if (!rec) {
+    res.status(404).json({ error: "归档记录不存在" });
+    return;
+  }
+  const prodImgs =
+    rec.productImages && rec.productImages.length > 0
+      ? rec.productImages
+      : rec.images.filter((i) => i.source !== "generated");
+
+  const refImages = prodImgs
+    .filter((i) => Boolean(i.relativePath))
+    .map((i, idx) => ({
+      url: i.url,
+      relativePath: i.relativePath as string,
+      filename: i.filename,
+      role: (
+        i.role === "product" || i.role === "price_tag" || i.role === "extra"
+          ? i.role
+          : idx === 0
+            ? "product"
+            : idx === 1
+              ? "price_tag"
+              : "extra"
+      ) as "product" | "price_tag" | "extra",
+    }));
+
+  if (refImages.length === 0) {
+    res.status(400).json({ error: "该记录缺少商品/价签原图，无法重新生成" });
+    return;
+  }
+
+  const job = submitJob({
+    storeId: rec.storeId,
+    prompt: buildServerPosterPrompt(rec.storeName, rec.notes),
+    useAiPrompt: false,
+    referenceImages: refImages,
+    formSnapshot: {
+      effectiveDate: rec.effectiveDate,
+      effectivePeriod: rec.effectivePeriod,
+      productTypes: rec.productTypes || [],
+      otherProductType: rec.otherProductType,
+      notes: rec.notes,
+    },
+    targetRecordId: rec.id,
+  });
+
+  res.status(202).json({ job, pool: getPoolStats() });
+});
+
+app.post("/api/records/:id/regenerate-copywriting", requireAdmin, async (req, res) => {
+  const id = String(req.params.id || "").trim();
+  const storeId = typeof req.body?.storeId === "string" ? req.body.storeId.trim() : "";
+  if (!id || !storeId || !VALID_STORE_MAP.has(storeId)) {
+    res.status(400).json({ error: "缺少有效 storeId 或记录 id" });
+    return;
+  }
+  const rec = getStoreRecord(storeId, id);
+  if (!rec) {
+    res.status(404).json({ error: "归档记录不存在" });
+    return;
+  }
+  const prodImgs =
+    rec.productImages && rec.productImages.length > 0
+      ? rec.productImages
+      : rec.images.filter((i) => i.source !== "generated");
+  const genImgs =
+    rec.generatedImages && rec.generatedImages.length > 0
+      ? rec.generatedImages
+      : rec.images.filter((i) => i.source === "generated");
+
+  try {
+    const posterFile =
+      genImgs[0]?.relativePath
+        ? loadLocalRefFile(genImgs[0].relativePath, genImgs[0].filename)
+        : undefined;
+    const refFiles = prodImgs
+      .filter((i) => Boolean(i.relativePath))
+      .map((i) => loadLocalRefFile(i.relativePath as string, i.filename));
+
+    if (!posterFile && refFiles.length === 0) {
+      res.status(400).json({ error: "该记录缺少效果图与原图，无法识别生成文案" });
+      return;
+    }
+
+    const copywriting = await generateCommunityCopywriting(loadConfig(), {
+      storeName: rec.storeName,
+      posterFile,
+      refFiles,
+      productTypes: [
+        ...(rec.productTypes || []),
+        ...(rec.otherProductType ? [rec.otherProductType] : []),
+      ],
+      notes: rec.notes,
+    });
+
+    const updated = updateStoreRecord(storeId, id, { copywriting });
+    res.json({ record: updated });
+  } catch (e) {
+    res.status(500).json({
+      error: e instanceof Error ? e.message : "生成社群文案失败",
+    });
+  }
 });
 
 // ─── Static Frontend (Production Build) ───
@@ -358,7 +522,7 @@ if (fs.existsSync(distPath)) {
 }
 
 const config = loadConfig();
-const PORT = Number(process.env.PORT) || config.serverPort || 3006;
+const PORT = Number(process.env.PORT) || 3006;
 app.listen(PORT, "0.0.0.0", () => {
   const msg = `AI生图工作台服务已启动: http://0.0.0.0:${PORT} (并发线程上限: ${config.maxConcurrency})`;
   console.log(msg);

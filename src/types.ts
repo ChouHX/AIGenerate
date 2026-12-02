@@ -31,6 +31,7 @@ export interface StoreRecord {
   productTypes: string[];
   otherProductType?: string;
   notes?: string;
+  copywriting?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -44,6 +45,7 @@ export interface StoreRecordDraft {
   hasOtherType: boolean;
   otherProductType: string;
   notes: string;
+  copywriting: string;
 }
 
 export interface GeneratedPreviewImage {
@@ -117,6 +119,10 @@ export interface GenerationJob {
   visionSummary?: string;
   status: JobStatus;
   slots: JobSlot[];
+  copywriting?: string;
+  copywritingStatus?: "pending" | "generating" | "completed" | "failed";
+  copywritingError?: string;
+  targetRecordId?: string;
   savedRecordId?: string;
   error?: string;
   createdAt: number;
@@ -133,6 +139,7 @@ export interface PoolStats {
 export type LlmProtocol = "openai" | "anthropic";
 
 export interface PublicConfig {
+  hasAdminPassword: boolean;
   imgBaseUrl: string;
   imgApiKeyMasked: string;
   hasImgApiKey: boolean;
@@ -147,11 +154,11 @@ export interface PublicConfig {
   maxConcurrency: number;
   defaultSize: string;
   defaultBatchCount: number;
-  serverPort: number;
   isReady: boolean;
 }
 
 export interface ConfigUpdatePayload {
+  adminPassword?: string;
   imgBaseUrl?: string;
   imgApiKey?: string;
   clearImgApiKey?: boolean;
@@ -166,7 +173,6 @@ export interface ConfigUpdatePayload {
   maxConcurrency?: number;
   defaultSize?: string;
   defaultBatchCount?: number;
-  serverPort?: number;
 }
 
 export interface ConfigTestResult {

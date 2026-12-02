@@ -31,6 +31,35 @@ function writeLocalRecords(records: StoreRecord[]): void {
   }
 }
 
+// ─── Admin Auth APIs ───
+
+export async function checkAdminAuth(): Promise<boolean> {
+  try {
+    const resp = await fetch("/api/admin/auth");
+    if (!resp.ok) return false;
+    const json = await resp.json();
+    return json.authenticated === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function loginAdmin(password: string): Promise<void> {
+  const resp = await fetch("/api/admin/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password }),
+  });
+  const json = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(json.error || "管理密码错误");
+  }
+}
+
+export async function logoutAdmin(): Promise<void> {
+  await fetch("/api/admin/logout", { method: "POST" }).catch(() => {});
+}
+
 // ─── Config APIs ───
 
 export async function fetchConfig(): Promise<PublicConfig | null> {
@@ -82,9 +111,9 @@ export async function fetchJobs(
 export async function createGenerationJob(payload: {
   storeId: string;
   prompt: string;
-  size: string;
-  count: number;
-  useAiPrompt: boolean;
+  size?: string;
+  count?: number;
+  useAiPrompt?: boolean;
   referenceImages: Array<{
     url: string;
     relativePath: string;
@@ -107,6 +136,14 @@ export async function createGenerationJob(payload: {
 
 export async function cancelGenerationJob(jobId: string): Promise<void> {
   await fetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
+}
+
+export async function retryGenerationJob(
+  jobId: string,
+): Promise<{ job: GenerationJob; pool: PoolStats } | null> {
+  const resp = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/retry`, { method: "POST" });
+  if (!resp.ok) return null;
+  return await resp.json();
 }
 
 export async function deleteGenerationJob(jobId: string): Promise<void> {
@@ -223,6 +260,41 @@ export async function deleteStoreRecord(storeId: string, id: string): Promise<vo
   );
   const local = readLocalRecords();
   writeLocalRecords(local.filter((r) => r.id !== id));
+}
+
+export async function regenerateStoreRecord(
+  storeId: string,
+  id: string,
+): Promise<{ job: GenerationJob; pool: PoolStats }> {
+  const resp = await fetch(`/api/records/${encodeURIComponent(id)}/regenerate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ storeId }),
+  });
+  const json = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(json.error || `重新生成失败 (HTTP ${resp.status})`);
+  }
+  return json;
+}
+
+export async function regenerateRecordCopywriting(
+  storeId: string,
+  id: string,
+): Promise<StoreRecord> {
+  const resp = await fetch(`/api/records/${encodeURIComponent(id)}/regenerate-copywriting`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ storeId }),
+  });
+  const json = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(json.error || `生成社群文案失败 (HTTP ${resp.status})`);
+  }
+  const updated = json.record as StoreRecord;
+  const local = readLocalRecords();
+  writeLocalRecords(local.map((r) => (r.id === updated.id ? updated : r)));
+  return updated;
 }
 
 // ─── Export Helpers ───

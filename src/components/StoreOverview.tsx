@@ -1,7 +1,7 @@
 import { useMemo } from "react";
-import { ArrowRight, Folder } from "lucide-react";
+import { ArrowRight, Folder, Loader2 } from "lucide-react";
 import { STORES, getTodayDateString } from "../config/stores";
-import type { StoreRecord } from "../types";
+import type { GenerationJob, StoreRecord } from "../types";
 import { splitRecordImages } from "../services/recordStorage";
 import { Card } from "./ui/card";
 import { Button } from "./ui/button";
@@ -9,8 +9,9 @@ import { Badge } from "./ui/badge";
 
 interface StoreOverviewProps {
   records: StoreRecord[];
+  jobs: GenerationJob[];
   search: string;
-  onEnterStore: (storeId: string, initialTab?: "studio" | "folder") => void;
+  onEnterStore: (storeId: string) => void;
 }
 
 const FOLDER_STYLE: Record<string, { tab: string; body: string; badge: string; icon: string }> = {
@@ -76,7 +77,7 @@ const FOLDER_STYLE: Record<string, { tab: string; body: string; badge: string; i
   },
 };
 
-export function StoreOverview({ records, search, onEnterStore }: StoreOverviewProps) {
+export function StoreOverview({ records, jobs, search, onEnterStore }: StoreOverviewProps) {
   const today = getTodayDateString();
 
   const statsByStore = useMemo(() => {
@@ -86,11 +87,12 @@ export function StoreOverview({ records, search, onEnterStore }: StoreOverviewPr
         records: StoreRecord[];
         generatedCount: number;
         todayCount: number;
+        activeJobs: number;
         latest?: StoreRecord;
       }
     > = {};
     for (const s of STORES) {
-      map[s.id] = { records: [], generatedCount: 0, todayCount: 0 };
+      map[s.id] = { records: [], generatedCount: 0, todayCount: 0, activeJobs: 0 };
     }
     for (const rec of records) {
       const bucket = map[rec.storeId];
@@ -103,11 +105,23 @@ export function StoreOverview({ records, search, onEnterStore }: StoreOverviewPr
         bucket.latest = rec;
       }
     }
+    for (const job of jobs) {
+      const bucket = map[job.storeId];
+      if (!bucket || job.savedRecordId) continue;
+      if (
+        job.status === "queued" ||
+        job.status === "analyzing" ||
+        job.status === "planning" ||
+        job.status === "generating"
+      ) {
+        bucket.activeJobs += 1;
+      }
+    }
     for (const s of STORES) {
       map[s.id].records.sort((a, b) => b.createdAt - a.createdAt);
     }
     return map;
-  }, [records, today]);
+  }, [records, jobs, today]);
 
   const filteredStores = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -131,7 +145,7 @@ export function StoreOverview({ records, search, onEnterStore }: StoreOverviewPr
                   />
                 </div>
                 <Card
-                  onClick={() => onEnterStore(store.id, "studio")}
+                  onClick={() => onEnterStore(store.id)}
                   className={`flex-1 rounded-tl-none hover:shadow-md transition cursor-pointer p-3.5 sm:p-4 flex flex-col justify-between gap-3 ${style.body}`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -152,34 +166,35 @@ export function StoreOverview({ records, search, onEnterStore }: StoreOverviewPr
                         </div>
                       </div>
                     </div>
-                    <Badge className={`shrink-0 ${style.badge}`}>
-                      {stat.records.length} 条
-                    </Badge>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {stat.activeJobs > 0 && (
+                        <Badge variant="info" className="tabular-nums">
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          <span>{stat.activeJobs}</span>
+                        </Badge>
+                      )}
+                      <Badge className={`shrink-0 ${style.badge}`}>
+                        {stat.records.length} 条
+                      </Badge>
+                    </div>
                   </div>
 
                   <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
                     <div className="text-[11px] text-muted-foreground truncate tabular-nums">
                       今日 {stat.todayCount} 条 · 共 {stat.generatedCount} 张图
                     </div>
-                    <div
-                      className="flex items-center gap-1.5 shrink-0"
-                      onClick={(e) => e.stopPropagation()}
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onEnterStore(store.id);
+                      }}
+                      className="shrink-0 group-hover:bg-primary group-hover:text-primary-foreground transition-colors"
                     >
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        onClick={() => onEnterStore(store.id, "folder")}
-                      >
-                        查看({stat.records.length})
-                      </Button>
-                      <Button
-                        size="xs"
-                        onClick={() => onEnterStore(store.id, "studio")}
-                      >
-                        <span>进入生图</span>
-                        <ArrowRight className="w-3 h-3" />
-                      </Button>
-                    </div>
+                      <span>查看归档</span>
+                      <ArrowRight className="w-3 h-3" />
+                    </Button>
                   </div>
                 </Card>
               </div>

@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { loadConfig, VALID_STORE_MAP } from "./config.js";
 import {
   callVisionAnalyze,
+  generateCommunityCopywriting,
   generatePromptPlan,
   generateSingleImage,
   loadLocalRefFile,
@@ -9,9 +10,11 @@ import {
 } from "./ai-service.js";
 import {
   createStoreRecord,
+  getStoreRecord,
   getTodayFolder,
   persistImagesToStoreFolder,
   saveTempGeneratedImage,
+  updateStoreRecord,
   type GeneratedPreviewItem,
   type SavedImageItem,
 } from "./storage.js";
@@ -67,6 +70,10 @@ export interface GenerationJob {
   visionSummary?: string;
   status: JobStatus;
   slots: JobSlot[];
+  copywriting?: string;
+  copywritingStatus?: "pending" | "generating" | "completed" | "failed";
+  copywritingError?: string;
+  targetRecordId?: string;
   savedRecordId?: string;
   error?: string;
   createdAt: number;
@@ -82,6 +89,7 @@ export interface CreateJobInput {
   useAiPrompt?: boolean;
   referenceImages: JobRefImage[];
   formSnapshot: JobFormSnapshot;
+  targetRecordId?: string;
 }
 
 type Subscriber = (event: { type: string; payload: unknown }) => void;
@@ -99,7 +107,11 @@ class ConcurrentWorkerPool {
     };
   }
 
-  async run<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  async run<T>(
+    task: () => Promise<T>,
+    signal?: AbortSignal,
+    onQueued?: () => void,
+  ): Promise<T> {
     if (signal?.aborted) {
       throw new Error("任务已取消");
     }
@@ -118,6 +130,7 @@ class ConcurrentWorkerPool {
         };
         signal?.addEventListener("abort", onAbort, { once: true });
         this.waitQueue.push(wakeup);
+        onQueued?.();
       });
     }
 
@@ -214,6 +227,30 @@ export function cancelJob(jobId: string): GenerationJob | null {
   return job;
 }
 
+export function retryJob(jobId: string): GenerationJob | null {
+  const prev = jobs.get(jobId);
+  if (!prev) return null;
+  if (
+    prev.status === "queued" ||
+    prev.status === "analyzing" ||
+    prev.status === "planning" ||
+    prev.status === "generating"
+  ) {
+    return null;
+  }
+  deleteJob(jobId);
+  return submitJob({
+    storeId: prev.storeId,
+    prompt: prev.prompt,
+    size: prev.size,
+    count: prev.count,
+    useAiPrompt: prev.useAiPrompt,
+    referenceImages: prev.referenceImages,
+    formSnapshot: prev.formSnapshot,
+    targetRecordId: prev.targetRecordId,
+  });
+}
+
 export function submitJob(input: CreateJobInput): GenerationJob {
   const config = loadConfig();
   const storeName = VALID_STORE_MAP.get(input.storeId) || input.storeId;
@@ -240,6 +277,8 @@ export function submitJob(input: CreateJobInput): GenerationJob {
       index,
       status: "queued",
     })),
+    copywritingStatus: "pending",
+    targetRecordId: input.targetRecordId,
     createdAt: now,
     updatedAt: now,
   };
@@ -315,7 +354,7 @@ async function executeJob(job: GenerationJob, signal: AbortSignal): Promise<void
     if (signal.aborted) return;
 
     job.brief = plan.brief;
-    job.status = "generating";
+    job.status = "queued";
     job.slots.forEach((slot, idx) => {
       slot.prompt = plan.prompts[idx] || plan.prompts[0];
     });
@@ -324,51 +363,60 @@ async function executeJob(job: GenerationJob, signal: AbortSignal): Promise<void
     await Promise.all(
       job.slots.map(async (slot) => {
         try {
-          await pool.run(async () => {
-            if (signal.aborted) return;
-            slot.status = "running";
-            slot.startedAt = Date.now();
-            emitJobUpdate(job);
+          await pool.run(
+            async () => {
+              if (signal.aborted) return;
+              if (job.status !== "generating") {
+                job.status = "generating";
+              }
+              slot.status = "running";
+              slot.startedAt = Date.now();
+              emitJobUpdate(job);
 
-            const rawGenerated = await generateSingleImage(
-              loadConfig(),
-              {
-                prompt: slot.prompt || job.prompt,
-                size: job.size,
-                refFiles,
-                imageDataUris,
-              },
-              signal,
-            );
-
-            const compressed = await compressGeneratedImage(
-              rawGenerated.buffer,
-              rawGenerated.ext,
-            );
-            if (compressed.compressed) {
-              fileLog(
-                "ImageCompressed",
-                job.id,
-                `${(compressed.originalBytes / 1024).toFixed(0)}KB -> ${(compressed.finalBytes / 1024).toFixed(0)}KB (.${compressed.ext} via ${compressed.engine})`,
+              const rawGenerated = await generateSingleImage(
+                loadConfig(),
+                {
+                  prompt: slot.prompt || job.prompt,
+                  size: job.size,
+                  refFiles,
+                  imageDataUris,
+                },
+                signal,
               );
-            }
 
-            // Saved compressed poster to temp preview directory (and auto-archived below)
-            const preview = saveTempGeneratedImage({
-              storeId: job.storeId,
-              buffer: compressed.buffer,
-              ext: compressed.ext,
-              prompt: job.prompt,
-              finalPrompt: slot.prompt,
-              size: job.size,
-              jobId: job.id,
-            });
+              const compressed = await compressGeneratedImage(
+                rawGenerated.buffer,
+                rawGenerated.ext,
+              );
+              if (compressed.compressed) {
+                fileLog(
+                  "ImageCompressed",
+                  job.id,
+                  `${(compressed.originalBytes / 1024).toFixed(0)}KB -> ${(compressed.finalBytes / 1024).toFixed(0)}KB (.${compressed.ext} via ${compressed.engine})`,
+                );
+              }
 
-            slot.image = preview;
-            slot.status = "completed";
-            slot.finishedAt = Date.now();
-            emitJobUpdate(job);
-          }, signal);
+              // Saved compressed poster to temp preview directory (and auto-archived below)
+              const preview = saveTempGeneratedImage({
+                storeId: job.storeId,
+                buffer: compressed.buffer,
+                ext: compressed.ext,
+                prompt: job.prompt,
+                finalPrompt: slot.prompt,
+                size: job.size,
+                jobId: job.id,
+              });
+
+              slot.image = preview;
+              slot.status = "completed";
+              slot.finishedAt = Date.now();
+              emitJobUpdate(job);
+            },
+            signal,
+            () => {
+              emitJobUpdate(job);
+            },
+          );
         } catch (err) {
           if (signal.aborted) {
             slot.status = "cancelled";
@@ -390,6 +438,52 @@ async function executeJob(job: GenerationJob, signal: AbortSignal): Promise<void
         .filter((img): img is GeneratedPreviewItem => Boolean(img));
       const okCount = completedPosters.length;
 
+      // Generate community copywriting strictly anchored to the freshly generated poster + original ref photos
+      const latestCfg = loadConfig();
+      const canGenerateCopy =
+        okCount > 0 &&
+        Boolean(
+          latestCfg.llmBaseUrl.trim() &&
+            latestCfg.llmApiKey.trim() &&
+            latestCfg.llmModel.trim(),
+        );
+      if (canGenerateCopy && !signal.aborted) {
+        job.copywritingStatus = "generating";
+        emitJobUpdate(job);
+        try {
+          const posterFile = loadLocalRefFile(
+            completedPosters[0].relativePath,
+            completedPosters[0].filename,
+          );
+          const copyText = await generateCommunityCopywriting(
+            latestCfg,
+            {
+              storeName: job.storeName,
+              posterFile,
+              refFiles,
+              productTypes: [
+                ...(job.formSnapshot.productTypes || []),
+                ...(job.formSnapshot.otherProductType ? [job.formSnapshot.otherProductType] : []),
+              ],
+              notes: job.formSnapshot.notes,
+            },
+            signal,
+          );
+          job.copywriting = copyText;
+          job.copywritingStatus = "completed";
+          emitJobUpdate(job);
+          fileLog("CopywritingDone", job.id, `len=${copyText.length}`);
+        } catch (copyErr) {
+          if (!signal.aborted) {
+            job.copywritingStatus = "failed";
+            job.copywritingError =
+              copyErr instanceof Error ? copyErr.message : String(copyErr);
+            emitJobUpdate(job);
+            fileLog("CopywritingWarn", job.id, job.copywritingError);
+          }
+        }
+      }
+
       if (okCount === job.slots.length) {
         job.status = "completed";
       } else if (okCount > 0) {
@@ -399,7 +493,7 @@ async function executeJob(job: GenerationJob, signal: AbortSignal): Promise<void
         job.error = job.slots[0]?.error || "所有图片生成失败";
       }
 
-      // Auto-save archive into the store folder once generation completes!
+      // Auto-save archive (or update target record when regenerating!)
       if (okCount > 0 && !job.savedRecordId) {
         try {
           const now = Date.now();
@@ -414,46 +508,63 @@ async function executeJob(job: GenerationJob, signal: AbortSignal): Promise<void
             description: g.size || undefined,
             addedAt: now,
           }));
-          const rawProduct: SavedImageItem[] = job.referenceImages.map((r) => ({
-            id: crypto.randomUUID(),
-            url: r.url,
-            relativePath: r.relativePath,
-            filename: r.filename,
-            source: "uploaded",
-            role: r.role,
-            addedAt: now,
-          }));
-
           const persistedGenerated = persistImagesToStoreFolder(
             job.storeId,
             effectiveDate,
             rawGenerated,
           );
-          const persistedProduct = persistImagesToStoreFolder(
-            job.storeId,
-            effectiveDate,
-            rawProduct,
-          );
 
-          const record = createStoreRecord({
-            id: crypto.randomUUID(),
-            storeId: job.storeId,
-            storeName: job.storeName,
-            images: [...persistedGenerated, ...persistedProduct],
-            generatedImages: persistedGenerated,
-            productImages: persistedProduct,
-            effectiveDate,
-            effectivePeriod: job.formSnapshot.effectivePeriod || "上午",
-            productTypes: job.formSnapshot.productTypes || [],
-            otherProductType: job.formSnapshot.otherProductType,
-            notes: job.formSnapshot.notes,
-            createdAt: now,
-            updatedAt: now,
-          });
+          let savedRecord = null;
+          if (job.targetRecordId) {
+            const existing = getStoreRecord(job.storeId, job.targetRecordId);
+            if (existing) {
+              const existingProduct =
+                existing.productImages ||
+                existing.images.filter((i) => i.source !== "generated");
+              savedRecord = updateStoreRecord(job.storeId, job.targetRecordId, {
+                generatedImages: persistedGenerated,
+                images: [...persistedGenerated, ...existingProduct],
+                copywriting: job.copywriting || undefined,
+              });
+            }
+          }
 
-          job.savedRecordId = record.id;
-          emit("record_saved", { record });
-          fileLog("AutoArchived", job.id, job.storeId, "recordId=", record.id);
+          if (!savedRecord) {
+            const rawProduct: SavedImageItem[] = job.referenceImages.map((r) => ({
+              id: crypto.randomUUID(),
+              url: r.url,
+              relativePath: r.relativePath,
+              filename: r.filename,
+              source: "uploaded",
+              role: r.role,
+              addedAt: now,
+            }));
+            const persistedProduct = persistImagesToStoreFolder(
+              job.storeId,
+              effectiveDate,
+              rawProduct,
+            );
+            savedRecord = createStoreRecord({
+              id: crypto.randomUUID(),
+              storeId: job.storeId,
+              storeName: job.storeName,
+              images: [...persistedGenerated, ...persistedProduct],
+              generatedImages: persistedGenerated,
+              productImages: persistedProduct,
+              effectiveDate,
+              effectivePeriod: job.formSnapshot.effectivePeriod || "上午",
+              productTypes: job.formSnapshot.productTypes || [],
+              otherProductType: job.formSnapshot.otherProductType,
+              notes: job.formSnapshot.notes,
+              copywriting: job.copywriting,
+              createdAt: now,
+              updatedAt: now,
+            });
+          }
+
+          job.savedRecordId = savedRecord.id;
+          emit("record_saved", { record: savedRecord });
+          fileLog("AutoArchived", job.id, job.storeId, "recordId=", savedRecord.id);
         } catch (archiveErr) {
           fileLog(
             "AutoArchiveErr",

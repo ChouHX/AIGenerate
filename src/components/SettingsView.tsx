@@ -3,10 +3,10 @@ import {
   CheckCircle2,
   Cpu,
   Image as ImageIcon,
+  KeyRound,
   Loader2,
   PlugZap,
   Save,
-  Server,
   ShieldCheck,
   Sparkles,
   XCircle,
@@ -42,6 +42,7 @@ const DEFAULT_COUNT_OPTIONS = [
 ] as const;
 
 export function SettingsView({ config, onConfigUpdated }: SettingsViewProps) {
+  const [adminPassword, setAdminPassword] = useState("");
   const [imgBaseUrl, setImgBaseUrl] = useState("https://apihub.agnes-ai.com/v1");
   const [imgApiKey, setImgApiKey] = useState("");
   const [imgModel, setImgModel] = useState("agnes-image-2.1-flash");
@@ -56,7 +57,6 @@ export function SettingsView({ config, onConfigUpdated }: SettingsViewProps) {
   const [maxConcurrency, setMaxConcurrency] = useState(4);
   const [defaultSize, setDefaultSize] = useState("720x1280");
   const [defaultBatchCount, setDefaultBatchCount] = useState(1);
-  const [serverPort, setServerPort] = useState(3006);
 
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -75,10 +75,10 @@ export function SettingsView({ config, onConfigUpdated }: SettingsViewProps) {
     setMaxConcurrency(config.maxConcurrency);
     setDefaultSize(config.defaultSize);
     setDefaultBatchCount(config.defaultBatchCount);
-    setServerPort(config.serverPort);
   }, [config]);
 
   const buildPayload = () => ({
+    ...(adminPassword.trim() ? { adminPassword: adminPassword.trim() } : {}),
     imgBaseUrl,
     ...(imgApiKey.trim() ? { imgApiKey: imgApiKey.trim() } : {}),
     imgModel,
@@ -91,7 +91,6 @@ export function SettingsView({ config, onConfigUpdated }: SettingsViewProps) {
     maxConcurrency,
     defaultSize,
     defaultBatchCount,
-    serverPort,
   });
 
   const handleSave = async () => {
@@ -100,11 +99,12 @@ export function SettingsView({ config, onConfigUpdated }: SettingsViewProps) {
     try {
       const updated = await saveServerConfig(buildPayload());
       onConfigUpdated(updated);
+      setAdminPassword("");
       setImgApiKey("");
       setLlmApiKey("");
       setMessage({
         ok: true,
-        text: "配置已保存到服务器 data/config.json 并即时生效（端口修改需重启服务）",
+        text: "配置已保存到服务器 data/config.json 并即时生效",
       });
     } catch (e) {
       setMessage({
@@ -300,12 +300,12 @@ export function SettingsView({ config, onConfigUpdated }: SettingsViewProps) {
           </CardContent>
         </Card>
 
-        {/* Section 2: Prompt Optimization LLM */}
+        {/* Section 2: Copywriting & Prompt LLM */}
         <Card>
-          <CardHeader className="pb-3 flex-row items-center justify-between space-y-0">
+          <CardHeader className="pb-3 flex-row flex-wrap items-center justify-between gap-2 space-y-0">
             <CardTitle className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-primary" />
-              <span>AI 提示词整理大模型（选填，默认关闭）</span>
+              <span>社群文案与提示词大模型配置</span>
             </CardTitle>
             <div className="inline-flex items-center gap-2">
               <Switch
@@ -313,18 +313,16 @@ export function SettingsView({ config, onConfigUpdated }: SettingsViewProps) {
                 checked={llmEnabled}
                 onCheckedChange={setLlmEnabled}
               />
-              <Label htmlFor="settings-llm-switch" className="font-medium cursor-pointer">
-                启用提示词整理
+              <Label htmlFor="settings-llm-switch" className="font-medium cursor-pointer text-xs">
+                同时用于改写生图提示词
               </Label>
             </div>
           </CardHeader>
           <Separator />
-          <CardContent
-            className={cn(
-              "pt-4 grid grid-cols-1 sm:grid-cols-2 gap-4 transition",
-              !llmEnabled && "opacity-50 pointer-events-none",
-            )}
-          >
+          <CardContent className="pt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="sm:col-span-2 text-[11px] text-muted-foreground">
+              配置后将自动根据商品图与价签图生成社群推广文案并保存至归档表格（建议选用支持识图的多模态模型）。
+            </div>
             <div className="space-y-1.5">
               <Label>接口协议</Label>
               <Select
@@ -377,16 +375,16 @@ export function SettingsView({ config, onConfigUpdated }: SettingsViewProps) {
           </CardContent>
         </Card>
 
-        {/* Section 3: Concurrency & Server */}
+        {/* Section 3: Concurrency & Generation Defaults */}
         <Card>
           <CardHeader className="pb-3">
             <CardTitle className="flex items-center gap-2">
               <Cpu className="w-4 h-4 text-primary" />
-              <span>多线程并发与服务配置</span>
+              <span>多线程并发与默认出图配置</span>
             </CardTitle>
           </CardHeader>
           <Separator />
-          <CardContent className="pt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <CardContent className="pt-4 grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="space-y-1.5">
               <Label>最大并发线程数 (1-10)</Label>
               <Input
@@ -397,7 +395,7 @@ export function SettingsView({ config, onConfigUpdated }: SettingsViewProps) {
                 onChange={(e) => setMaxConcurrency(Number(e.target.value) || 1)}
                 className="tabular-nums"
               />
-              <p className="text-[11px] text-muted-foreground">同时执行的生图请求上限</p>
+              <p className="text-[11px] text-muted-foreground">超出上限的表单任务自动排队</p>
             </div>
 
             <div className="space-y-1.5">
@@ -417,22 +415,32 @@ export function SettingsView({ config, onConfigUpdated }: SettingsViewProps) {
                 options={IMAGE_SIZE_OPTIONS}
               />
             </div>
+          </CardContent>
+        </Card>
 
-            <div className="space-y-1.5">
-              <Label className="inline-flex items-center gap-1">
-                <Server className="w-3.5 h-3.5 text-muted-foreground" />
-                <span>服务监听端口</span>
-              </Label>
-              <Input
-                type="number"
-                min={80}
-                max={65535}
-                value={serverPort}
-                onChange={(e) => setServerPort(Number(e.target.value) || 3006)}
-                className="tabular-nums"
-              />
-              <p className="text-[11px] text-muted-foreground">修改后重启服务生效</p>
+        {/* Section 4: Admin Security Password */}
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-primary" />
+              <span>管理后台访问密码（/admin）</span>
+            </CardTitle>
+          </CardHeader>
+          <Separator />
+          <CardContent className="pt-4 space-y-1.5">
+            <div className="flex items-center justify-between">
+              <Label>修改管理密码</Label>
+              <span className="text-[11px] text-emerald-600">
+                已启用保护（默认 aipro666，留空则保持不变）
+              </span>
             </div>
+            <Input
+              type="password"
+              value={adminPassword}
+              onChange={(e) => setAdminPassword(e.target.value)}
+              placeholder="如需修改 /admin 登录密码，请在此输入新密码"
+              className="max-w-md font-mono"
+            />
           </CardContent>
         </Card>
       </div>

@@ -4,6 +4,7 @@ import {
   Folder,
   LayoutGrid,
   Loader2,
+  LogOut,
   Settings,
   Sparkles,
   X,
@@ -26,6 +27,7 @@ interface StoreSidebarProps {
   pool: PoolStats;
   config: PublicConfig | null;
   onNavigate: (section: SidebarSection, storeId?: string) => void;
+  onLogout?: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
@@ -51,6 +53,7 @@ export function StoreSidebar({
   pool,
   config,
   onNavigate,
+  onLogout,
   mobileOpen,
   onCloseMobile,
 }: StoreSidebarProps) {
@@ -101,7 +104,7 @@ export function StoreSidebar({
                 AI生图工作台
               </div>
               <div className="text-[11px] text-muted-foreground font-normal">
-                门店分类 · 多线程出图
+                管理后台 · 归档中心
               </div>
             </div>
           </div>
@@ -233,14 +236,28 @@ export function StoreSidebar({
       <Separator />
 
       {/* Bottom worker pool status */}
-      <div className="px-4 py-3 bg-slate-50/70 text-[11px] text-muted-foreground flex items-center justify-between shrink-0">
-        <span className="inline-flex items-center gap-1.5">
-          <Cpu className="w-3.5 h-3.5 text-primary" />
-          <span className="tabular-nums">
-            并发线程 {pool.activeWorkers}/{pool.maxConcurrency}
+      <div className="px-3.5 py-2.5 bg-slate-50/70 text-[11px] text-muted-foreground flex items-center justify-between gap-2 shrink-0">
+        <span className="inline-flex items-center gap-1.5 truncate">
+          <Cpu className="w-3.5 h-3.5 text-primary shrink-0" />
+          <span className="tabular-nums truncate">
+            线程 {pool.activeWorkers}/{pool.maxConcurrency}
+            {pool.queuedWorkers > 0 ? ` (排${pool.queuedWorkers})` : ""}
           </span>
         </span>
-        <span className="tabular-nums">归档 {records.length} 条</span>
+        {onLogout ? (
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={onLogout}
+            title="退出管理后台"
+            className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-destructive shrink-0"
+          >
+            <LogOut className="w-3 h-3" />
+            <span>退出</span>
+          </Button>
+        ) : (
+          <span className="tabular-nums shrink-0">归档 {records.length} 条</span>
+        )}
       </div>
     </aside>
   );

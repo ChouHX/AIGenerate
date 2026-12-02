@@ -145,6 +145,186 @@ function buildDirectPrompts(
   };
 }
 
+export function buildServerPosterPrompt(storeName: string, notes?: string): string {
+  const base = `请严格按照以下结构与版式要求，结合随本次请求附带的参考图，直接生成一张可直接用于社群发布的商超真实感竖版海报（参考图已附带，请直接出图，不要反问或要求再次上传）：
+
+【参考图信息提取】
+1. 商品图（附带的第1张图片）—— 提取商品主体及手持动作，完整保留商品包装上的所有文字、图案、比例与色彩，严禁拉伸变形或篡改包装细节。
+2. 价签图（附带的第2张图片）—— 仅提取“简体中文商品名称”和“现价+单位”（忽略原价、条码、英文及“店长特价”等其余文字）。
+3. 门店信息：当前所属门店固定为“${storeName}”。
+
+【画面分区与版式规范（9:16 竖版）】
+1. 顶部纯白信息区（占画面上方约 28% 高度）：
+   - 纯白色干净背景，与下方实拍场景自然衔接，确保文字零干扰、高对比度。
+   - 主标题：居中排版，深蓝色粗体无衬线字体，分两行对齐显示，格式固定为：
+     第一行：【${storeName}】
+     第二行：｜商品名称｜（使用简体中文，如价签为繁体需自动转为简体）
+   - 副标题：位于主标题正下方，黑色常规字体，用一句精炼通顺的短句概括商品核心卖点（控制在 15～20 个汉字以内，最多两行，换行处严禁出现重复字或断句错误）。
+
+2. 中下部实拍商品区（占画面下方约 72% 高度）：
+   - 商品主体：将图1中的手持商品（或商品主体）居中放置在画面中下部核心位置，占据主要视觉面积，保持原始透视比例，不裁切、不变形。
+   - 场景背景：匹配与该商品品类高度契合的真实亚洲超市对应货架走廊背景（例如酱油对应调味品货架、零食对应休闲食品货架），背景呈现自然景深虚化（浅景深效果）与柔和明亮的商超顶光，还原真实生活购物氛围。
+
+3. 右下角价格贴纸：
+   - 在画面右下角（手腕或商品右下方空白处）叠加一枚扁平化明黄色圆角胶囊形/椭圆形贴纸标签（无复杂边框和阴影）。
+   - 贴纸内仅显示黑色加粗数字与单位，格式严格为“$X.XX/X”（例如“$0.99/EA”），大号数字突出，单位字号略小。
+
+4. 底部免责小字：
+   - 贴近画面最底端居中排版，浅灰色细体小字，单行完整显示固定文案：“库存实时变动，实际以门店现场库存为准”。
+
+【严格质量控制】
+- 画面中所有新增排版文字必须为规范中国大陆简体字，字体工整现代、边缘锐利清晰、居中对齐。
+- 严禁出现文字错乱、叠字（如“与与”）、错别字、乱码、文字重叠或多余的装饰性英文/标签。
+- 成品需具备手机实拍与商业排版结合的真实质感，无需二次修图。`;
+  return notes && notes.trim() ? `${base}\n补充商品说明：${notes.trim()}` : base;
+}
+
+export async function generateCommunityCopywriting(
+  config: AppConfig,
+  params: {
+    storeName: string;
+    posterFile?: LocalRefFile;
+    refFiles: LocalRefFile[];
+    productTypes?: string[];
+    notes?: string;
+  },
+  signal?: AbortSignal,
+): Promise<string> {
+  const llmBase = normalizeBaseUrl(config.llmBaseUrl);
+  const llmKey = config.llmApiKey.trim();
+  const llmModel = config.llmModel.trim();
+
+  if (!llmBase || !llmKey || !llmModel) {
+    throw new Error("未配置文案生成模型（请在后台系统配置中填写 LLM Base URL、API Key 与模型名称）");
+  }
+
+  const allFiles: LocalRefFile[] = params.posterFile
+    ? [params.posterFile, ...params.refFiles.slice(0, 2)]
+    : params.refFiles.slice(0, 3);
+
+  const imageInstruction = params.posterFile
+    ? "随本次请求附带的图片中：第 1 张为【最终生成的海报效果图】，后续图片为原始商品图与价签图。请严格以第 1 张海报效果图上展示的商品名称、核心卖点方向和价格贴纸为准（并结合价签原图核对准确性），确保文案与该效果图 100% 对应一致，绝不能串商品或写错价格。"
+    : "请根据上传的商品图（第 1 张）和价签图（第 2 张）准确提取商品名称与现价。";
+
+  const extraContext = [
+    params.productTypes && params.productTypes.length > 0
+      ? `商品标签：${params.productTypes.join("、")}`
+      : "",
+    params.notes && params.notes.trim() ? `补充备注：${params.notes.trim()}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const prompt = `${imageInstruction}
+请结合门店「${params.storeName}」，严格按以下模板生成一段华人超市社群推广文案：
+
+表情➕商品名称
+
+📍${params.storeName}
+
+产品卖点，一句话，结尾带 👍
+
+💰价格
+
+⚠️库存实时变动，实际以门店现场库存为准🛒
+
+要求：
+1. 商品名称必须为中国大陆简体中文，与海报效果图/价签图完全一致，前面配一个贴合该商品的单个表情符号；
+2. 价格严格与海报右下角价格贴纸/价签图中的现价和单位一致（例如 $4.99/EA 或 $2.99/LB）；
+3. 段落之间空一行，间距拉开；
+4. 卖点简洁接地气，一句话贴合华人超市社群风格，结尾带 👍；
+5. 不要多余解释、不要 Markdown 代码块、不要引号，只输出最终文案！${extraContext ? `\n\n参考补充信息：\n${extraContext}` : ""}`;
+
+  let rawText = "";
+  if (config.llmProtocol === "anthropic") {
+    const endpoint = llmBase.endsWith("/messages")
+      ? llmBase
+      : llmBase.endsWith("/v1")
+        ? `${llmBase}/messages`
+        : `${llmBase}/v1/messages`;
+
+    const contentBlocks: Array<Record<string, unknown>> = [
+      { type: "text", text: prompt },
+      ...allFiles.map((file) => ({
+        type: "image",
+        source: {
+          type: "base64",
+          media_type: file.mime,
+          data: file.buffer.toString("base64"),
+        },
+      })),
+    ];
+
+    const resp = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "x-api-key": llmKey,
+        "anthropic-version": "2023-06-01",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: llmModel,
+        max_tokens: 500,
+        messages: [{ role: "user", content: contentBlocks }],
+      }),
+      signal,
+    });
+    if (!resp.ok) {
+      const detail = await resp.text().catch(() => "");
+      throw new Error(`文案模型 HTTP ${resp.status}: ${detail.slice(0, 200)}`);
+    }
+    const json: any = await parseJsonResponse(resp, endpoint);
+    rawText =
+      (json?.content || [])
+        .filter((b: any) => b.type === "text")
+        .map((b: any) => b.text)
+        .join("\n") || "";
+  } else {
+    const endpoint = llmBase.endsWith("/chat/completions")
+      ? llmBase
+      : `${llmBase}/chat/completions`;
+
+    const contentParts: Array<Record<string, unknown>> = [
+      { type: "text", text: prompt },
+      ...allFiles.map((file) => ({
+        type: "image_url",
+        image_url: { url: file.dataUri },
+      })),
+    ];
+
+    const resp = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${llmKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: llmModel,
+        temperature: 0.4,
+        max_tokens: 500,
+        messages: [{ role: "user", content: contentParts }],
+      }),
+      signal,
+    });
+    if (!resp.ok) {
+      const detail = await resp.text().catch(() => "");
+      throw new Error(`文案模型 HTTP ${resp.status}: ${detail.slice(0, 200)}`);
+    }
+    const json: any = await parseJsonResponse(resp, endpoint);
+    rawText = json?.choices?.[0]?.message?.content || "";
+  }
+
+  const cleaned = rawText
+    .replace(/^```[\w-]*\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+
+  if (!cleaned) {
+    throw new Error("文案模型返回内容为空");
+  }
+  return cleaned;
+}
+
 export async function generatePromptPlan(
   config: AppConfig,
   params: {

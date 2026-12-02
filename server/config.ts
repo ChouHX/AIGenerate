@@ -24,6 +24,7 @@ export const VALID_STORE_MAP = new Map<string, string>(
 export type LlmProtocol = "openai" | "anthropic";
 
 export interface AppConfig {
+  adminPassword: string;
   imgBaseUrl: string;
   imgApiKey: string;
   imgModel: string;
@@ -36,10 +37,11 @@ export interface AppConfig {
   maxConcurrency: number;
   defaultSize: string;
   defaultBatchCount: number;
-  serverPort: number;
 }
 
-export interface PublicConfig extends Omit<AppConfig, "imgApiKey" | "llmApiKey"> {
+export interface PublicConfig
+  extends Omit<AppConfig, "adminPassword" | "imgApiKey" | "llmApiKey"> {
+  hasAdminPassword: boolean;
   imgApiKeyMasked: string;
   llmApiKeyMasked: string;
   hasImgApiKey: boolean;
@@ -48,6 +50,7 @@ export interface PublicConfig extends Omit<AppConfig, "imgApiKey" | "llmApiKey">
 }
 
 export const DEFAULT_CONFIG: AppConfig = {
+  adminPassword: "aipro666",
   imgBaseUrl: "https://apihub.agnes-ai.com/v1",
   imgApiKey: "",
   imgModel: "agnes-image-2.1-flash",
@@ -60,7 +63,6 @@ export const DEFAULT_CONFIG: AppConfig = {
   maxConcurrency: 4,
   defaultSize: "720x1280",
   defaultBatchCount: 1,
-  serverPort: 3006,
 };
 
 function ensureDataDir(): void {
@@ -84,15 +86,19 @@ export function loadConfig(): AppConfig {
   }
   try {
     const raw = fs.readFileSync(CONFIG_FILE, "utf-8");
-    const parsed = JSON.parse(raw) as Partial<AppConfig>;
+    const parsed = JSON.parse(raw) as Partial<AppConfig> & { serverPort?: number };
+    const { serverPort: _ignoredPort, ...cleanParsed } = parsed;
     return {
       ...DEFAULT_CONFIG,
-      ...parsed,
-      maxConcurrency: clampInt(parsed.maxConcurrency ?? DEFAULT_CONFIG.maxConcurrency, 1, 10),
-      defaultBatchCount: clampInt(parsed.defaultBatchCount ?? DEFAULT_CONFIG.defaultBatchCount, 1, 4),
-      serverPort: clampInt(parsed.serverPort ?? DEFAULT_CONFIG.serverPort, 80, 65535),
-      llmProtocol: parsed.llmProtocol === "anthropic" ? "anthropic" : "openai",
-      llmEnabled: parsed.llmEnabled === true,
+      ...cleanParsed,
+      adminPassword:
+        typeof cleanParsed.adminPassword === "string" && cleanParsed.adminPassword.trim()
+          ? cleanParsed.adminPassword.trim()
+          : DEFAULT_CONFIG.adminPassword,
+      maxConcurrency: clampInt(cleanParsed.maxConcurrency ?? DEFAULT_CONFIG.maxConcurrency, 1, 10),
+      defaultBatchCount: clampInt(cleanParsed.defaultBatchCount ?? DEFAULT_CONFIG.defaultBatchCount, 1, 4),
+      llmProtocol: cleanParsed.llmProtocol === "anthropic" ? "anthropic" : "openai",
+      llmEnabled: cleanParsed.llmEnabled === true,
     };
   } catch {
     return { ...DEFAULT_CONFIG };
@@ -141,12 +147,16 @@ export function saveConfig(patch: Partial<AppConfig>): AppConfig {
     ...(patch.defaultBatchCount !== undefined
       ? { defaultBatchCount: clampInt(Number(patch.defaultBatchCount), 1, 4) }
       : {}),
-    ...(patch.serverPort !== undefined
-      ? { serverPort: clampInt(Number(patch.serverPort), 80, 65535) }
-      : {}),
   };
 
-  // Only overwrite API keys if explicitly provided as non-masked value (empty string allowed only when clearing explicitly via clearImgApiKey/clearLlmApiKey)
+  // Only overwrite secrets if explicitly provided as non-masked value
+  if (
+    typeof patch.adminPassword === "string" &&
+    patch.adminPassword.trim() !== "" &&
+    !patch.adminPassword.includes("••••")
+  ) {
+    next.adminPassword = patch.adminPassword.trim();
+  }
   if (typeof patch.imgApiKey === "string" && patch.imgApiKey.trim() !== "" && !patch.imgApiKey.includes("••••")) {
     next.imgApiKey = patch.imgApiKey.trim();
   }
@@ -166,9 +176,10 @@ export function saveConfig(patch: Partial<AppConfig>): AppConfig {
 }
 
 export function getPublicConfig(cfg = loadConfig()): PublicConfig {
-  const { imgApiKey, llmApiKey, ...rest } = cfg;
+  const { adminPassword, imgApiKey, llmApiKey, ...rest } = cfg;
   return {
     ...rest,
+    hasAdminPassword: Boolean(adminPassword.trim()),
     imgApiKeyMasked: maskSecret(imgApiKey),
     llmApiKeyMasked: maskSecret(llmApiKey),
     hasImgApiKey: Boolean(imgApiKey.trim()),
